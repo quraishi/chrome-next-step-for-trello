@@ -226,14 +226,17 @@ const shortUrl = (url) => url.split('/', 5).join('/')
 
 const getCardElementByShortUrl = (shortUrl) => {
   const path = shortUrl.split('.com')[1]
-  // Try multiple selectors to handle different versions of Trello's DOM
-  const selectors = [
+  // New Trello (2024+): card-name is an anchor with href directly
+  const newEl = document.querySelector(`[data-testid="card-name"][href^="${path}"]`)
+  if (newEl) return newEl
+  // Old Trello fallbacks: list-card had href, with title child
+  const oldSelectors = [
     `.list-card[href^="${path}"] .list-card-title`,
     `.list-card[href^="${path}"] [data-testid="card-title"]`,
     `.list-card[href^="${path}"] [data-testid="card-name"]`,
-    `.list-card[href^="${path}"] .card-title`,
+    `.list-card[href^="${path}"] .card-title`
   ]
-  for (const selector of selectors) {
+  for (const selector of oldSelectors) {
     const elements = Array.from(document.querySelectorAll(selector))
     if (elements.length) return elements.pop()
   }
@@ -483,6 +486,8 @@ function onCheckItem (evt) {
 }
 
 const getCardUrlFromTitleElement = (cardTitleElement) => {
+  // In new Trello, [data-testid="card-name"] IS already the anchor
+  if (cardTitleElement.tagName === 'A') return cardTitleElement.href
   // Walk up the DOM to find the card anchor element
   let el = cardTitleElement
   while (el && el.tagName !== 'A') {
@@ -492,10 +497,20 @@ const getCardUrlFromTitleElement = (cardTitleElement) => {
 }
 
 function setCardContent (cardTitleElement, items) {
-  // Walk up to the card anchor element
+  // In new Trello, [data-testid="card-name"] is the anchor inside a deeper card structure.
+  // There are 3 card container types in modern Trello:
+  //   - minimal-card: simple card, card-name is direct child
+  //   - full-cover-card: cover fills entire card area
+  //   - trello-card: standard card with cover + badges
+  // Walk up to find the right container, or fall back to old-style <a> tag.
   let cardElement = cardTitleElement
-  while (cardElement && cardElement.tagName !== 'A') {
-    cardElement = cardElement.parentNode
+  let limit = 12
+  while (cardElement && limit-- > 0) {
+    const testId = cardElement.getAttribute ? cardElement.getAttribute('data-testid') : null
+    if (testId === 'trello-card' || testId === 'full-cover-card' || testId === 'minimal-card') break
+    // Old Trello: the card element was itself an <a> tag
+    if (cardElement.tagName === 'A' && cardElement !== cardTitleElement) break
+    cardElement = cardElement.parentElement
   }
   if (!cardElement) cardElement = cardTitleElement.parentNode
 
@@ -505,10 +520,15 @@ function setCardContent (cardTitleElement, items) {
     taskList = document.createElement('div')
     taskList.className = 'aj-task-list'
     // Try multiple selectors for badges element across Trello versions
-    const badgesEl = cardElement.querySelector('.badges') ||
-      cardElement.querySelector('[data-testid="card-front-badges"]') ||
+    const badgesEl = cardElement.querySelector('[data-testid="card-front-badges"]') ||
+      cardElement.querySelector('.badges') ||
       cardElement.querySelector('[data-testid="card-detail-window-cover"]')
-    cardElement.insertBefore(taskList, badgesEl || null)
+    if (badgesEl && badgesEl.parentNode) {
+      // Insert before badges (badges may be a grandchild, so use their actual parent)
+      badgesEl.parentNode.insertBefore(taskList, badgesEl)
+    } else {
+      cardElement.appendChild(taskList)
+    }
   }
   taskList.innerHTML = (items || [])
     .map((item) => Object.assign(item, { cardUrl: getCardUrlFromTitleElement(cardTitleElement) }))
@@ -565,7 +585,11 @@ function installToolbar () {
     document.querySelector('.board-header-btns.mod-right') ||
     document.querySelector('.board-header-btns') ||
     document.querySelector('[data-testid="board-header-actions"]') ||
-    document.querySelector('[data-testid="board-header"]')
+    // New Trello (2024+): board-header contains board name + buttons
+    // Use the inner [data-testid="board-header"] which wraps the action area
+    document.querySelector('[data-testid="board-header"] [data-testid="board-header"]') ||
+    document.querySelector('[data-testid="board-header"]') ||
+    document.querySelector('.js-board-header')
 
   if (headerElement) {
     const btn = initToolbarButton() // creates #aj-nextstep-mode
@@ -585,9 +609,18 @@ function installToolbar () {
   }
 }
 
-const elementIsTrelloCard = (element) =>
-  element.classList &&
-  element.classList.contains('list-card')
+const elementIsTrelloCard = (element) => {
+  if (!element) return false
+  // New Trello: cards use data-testid attributes
+  if (element.getAttribute) {
+    const testId = element.getAttribute('data-testid')
+    if (testId === 'list-card' || testId === 'trello-card' || testId === 'list-card-wrapper') return true
+  }
+  // Old Trello: cards had list-card AND active-card classes
+  return element.classList
+    ? element.classList.contains('list-card') && element.classList.contains('active-card')
+    : false
+}
 
 function watchForChanges () {
   /*

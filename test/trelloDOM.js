@@ -12,12 +12,12 @@ test.document.body.appendChild(myDiv)
 
 // Set up and run our test cases
 describe('getCardElementByShortUrl', function () {
-  it('returns undefined if URL does not exist', function () {
+  it('returns null if URL does not exist', function () {
     var testScript = new vm.Script(
       'returnValue = getCardElementByShortUrl("https://trello.com/c/invalid")'
     )
     testScript.runInContext(test.context)
-    assert.strictEqual(test.sandbox.returnValue, undefined)
+    assert.strictEqual(test.sandbox.returnValue, null)
   })
 
   it('returns card element if URL does exist', function () {
