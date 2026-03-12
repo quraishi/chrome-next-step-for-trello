@@ -1,6 +1,6 @@
 {
-  "manifest_version": 2,
-  "browser_action": {
+  "manifest_version": 3,
+  "action": {
     "default_popup": "popup.html",
     "default_icon": "icon.png"
   },
@@ -13,22 +13,21 @@
         "next-step-for-trello.css"
       ],
       "matches": [
-        "http://trello.com/*",
         "https://trello.com/*"
       ],
       "run_at": "document_start"
     }
   ],
-  "converted_from_user_script": true,
   "description": "Check tasks directly from your Trello boards",
   "icons": {
     "128": "icon-128.png"
   },
   "web_accessible_resources": [
-    "icon.png",
-    "next-step-for-trello.css"
+    {
+      "resources": ["icon.png", "next-step-for-trello.css"],
+      "matches": ["https://trello.com/*"]
+    }
   ],
-  "content_security_policy": "script-src 'self' https://ssl.google-analytics.com; object-src 'self'",
   "name": "Next Step for Trello",
   "short_name": "Next Step",
   "version": "1.22.4"

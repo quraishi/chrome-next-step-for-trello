@@ -48,19 +48,6 @@ function injectJs (jsString, options) {
   }
 }
 
-function getSymbolFromHost (symbolName, callback) {
-  // wait for the message
-  window.addEventListener(`MyCustomEvent_${symbolName}`, function (e) {
-    // @ts-ignore: detail is a non-standard property passed by Trello
-    callback(e.detail.passback)
-  })
-  // inject code into the page's context (unrestricted)
-  return `
-    var event = document.createEvent("CustomEvent");
-    event.initCustomEvent("MyCustomEvent_${symbolName}", true, true, {"passback": ${symbolName}});
-    window.dispatchEvent(event);`
-}
-
 // user preferences / cookie helper
 function makeUserPrefs (COOKIE_NAME) {
   const setCookie = (name, value, days = 7, path = '/') => {
@@ -210,6 +197,8 @@ let refreshing = false
 let token // needed by onCheckItem, populated by getToken()
 let initialized = false // populated by init()
 let watching = false // populated by watchForChanges()
+let tokenAttempts = 0
+let tokenLastAttempt = 0
 
 function showCompleted () {
   return MODES[currentMode].showCompleted
@@ -235,8 +224,21 @@ const extractId = (url = window.location.href) => url.split('/')[4] // ooooh! th
 
 const shortUrl = (url) => url.split('/', 5).join('/')
 
-const getCardElementByShortUrl = (shortUrl) =>
-  Array.from(document.querySelectorAll(`.list-card[href^="${shortUrl.split('.com')[1]}"] .list-card-title`)).pop()
+const getCardElementByShortUrl = (shortUrl) => {
+  const path = shortUrl.split('.com')[1]
+  // Try multiple selectors to handle different versions of Trello's DOM
+  const selectors = [
+    `.list-card[href^="${path}"] .list-card-title`,
+    `.list-card[href^="${path}"] [data-testid="card-title"]`,
+    `.list-card[href^="${path}"] [data-testid="card-name"]`,
+    `.list-card[href^="${path}"] .card-title`,
+  ]
+  for (const selector of selectors) {
+    const elements = Array.from(document.querySelectorAll(selector))
+    if (elements.length) return elements.pop()
+  }
+  return null
+}
 
 const isOnBoardPage = () => {
   return 'body' in document &&
@@ -245,7 +247,9 @@ const isOnBoardPage = () => {
 
 function getUserName () {
   const user =
-    document.querySelector('button[data-test-id="header-member-menu-button"]') || document.getElementsByClassName('header-user')[0].getElementsByClassName('member-avatar')[0]
+    document.querySelector('button[data-test-id="header-member-menu-button"]') ||
+    document.querySelector('[data-testid="header-member-menu-button"]') ||
+    document.getElementsByClassName('header-user')[0]?.getElementsByClassName('member-avatar')[0]
   // @ts-ignore: title is a non-standard property provided by Trello
   const userName = user?.title
   return userName ? /\((.*)\)/.exec(userName)?.[1] : undefined
@@ -337,12 +341,6 @@ function showToolbarSelector (btn) {
   }
   /** @type {Parameters<typeof renderSelectorOption>[0][]} */
   const menuItems = [...MENU_ITEMS]
-  // menuItems.push({
-  //   className: 'aj-donate',
-  //   label: '☕️ Enjoying Next Step for Trello?',
-  //   description: 'Donate to its author',
-  //   href: 'https://adrienjoly.com/donate?ref=ns4tad'
-  // })
   menuItems.push({
     className: 'aj-donate',
     label: 'ℹ️ Upcoming change of owner',
@@ -452,7 +450,7 @@ function onCheckItem (evt) {
   evt.preventDefault()
   evt.stopPropagation()
   if (!token) {
-    window.alert('Oops! A recent change from Trello broke the ability to check off an item... If you want to help us fix this 👉 http://bit.ly/nextsteptoken')
+    window.alert('Oops! Could not retrieve your Trello token. Checking items off directly from the board is not available.')
     return
   }
   // let's check that item
@@ -485,19 +483,32 @@ function onCheckItem (evt) {
 }
 
 const getCardUrlFromTitleElement = (cardTitleElement) => {
-  return cardTitleElement.parentNode.parentNode.href
+  // Walk up the DOM to find the card anchor element
+  let el = cardTitleElement
+  while (el && el.tagName !== 'A') {
+    el = el.parentNode
+  }
+  return el ? el.href : cardTitleElement.parentNode?.parentNode?.href
 }
 
 function setCardContent (cardTitleElement, items) {
-  const cardElement = cardTitleElement.parentNode
-  let taskList = cardElement.getElementsByClassName('aj-task-list')[0]
+  // Walk up to the card anchor element
+  let cardElement = cardTitleElement
+  while (cardElement && cardElement.tagName !== 'A') {
+    cardElement = cardElement.parentNode
+  }
+  if (!cardElement) cardElement = cardTitleElement.parentNode
+
+  let taskList = cardElement.querySelector('.aj-task-list')
   // if task list div does not exist => create it
   if (!taskList) {
     taskList = document.createElement('div')
     taskList.className = 'aj-task-list'
-    const badgesEl = cardTitleElement.parentNode.getElementsByClassName('badges')[0]
-    cardElement.insertBefore(taskList, badgesEl)
-    // rely on the .badges element to avoid conflict with plus-for-trello
+    // Try multiple selectors for badges element across Trello versions
+    const badgesEl = cardElement.querySelector('.badges') ||
+      cardElement.querySelector('[data-testid="card-front-badges"]') ||
+      cardElement.querySelector('[data-testid="card-detail-window-cover"]')
+    cardElement.insertBefore(taskList, badgesEl || null)
   }
   taskList.innerHTML = (items || [])
     .map((item) => Object.assign(item, { cardUrl: getCardUrlFromTitleElement(cardTitleElement) }))
@@ -549,10 +560,16 @@ async function updateCards (toRefresh) {
 const isToolbarInstalled = () => document.getElementById('aj-nextstep-mode')
 
 function installToolbar () {
-  const headerElements = document.getElementsByClassName('board-header-btns')
-  if (headerElements.length) {
+  // Try multiple selectors to handle different versions of Trello's header
+  const headerElement =
+    document.querySelector('.board-header-btns.mod-right') ||
+    document.querySelector('.board-header-btns') ||
+    document.querySelector('[data-testid="board-header-actions"]') ||
+    document.querySelector('[data-testid="board-header"]')
+
+  if (headerElement) {
     const btn = initToolbarButton() // creates #aj-nextstep-mode
-    headerElements[0].appendChild(btn)
+    headerElement.appendChild(btn)
     btn.onclick = (evt) => {
       evt.preventDefault()
       /** @type { null | HTMLElement & Partial<{ hide: () => void }> } */
@@ -570,10 +587,7 @@ function installToolbar () {
 
 const elementIsTrelloCard = (element) =>
   element.classList &&
-  element.classList.contains('list-card') &&
-  element.classList.contains('js-member-droppable') &&
-  element.classList.contains('active-card') &&
-  element.classList.contains('ui-droppable')
+  element.classList.contains('list-card')
 
 function watchForChanges () {
   /*
@@ -594,13 +608,27 @@ function watchForChanges () {
   watching = true
 }
 
-const getToken = () => injectJs(
-  getSymbolFromHost(
-    'window.getAuthorization().token',
-    (_token) => { token = _token }
-  ),
-  { thenRemove: true }
-)
+function getToken () {
+  // Listen for the token from the page context
+  window.addEventListener('MyCustomEvent_nextstep_token', function handler (e) {
+    // @ts-ignore
+    token = e.detail.passback
+    window.removeEventListener('MyCustomEvent_nextstep_token', handler)
+  })
+  // Inject script into page context to retrieve the auth token
+  injectJs(`
+    (function() {
+      var tok = null;
+      try { tok = window.getAuthorization && window.getAuthorization().token; } catch(e) {}
+      if (!tok) try { tok = window.App && window.App.session && window.App.session.get('token'); } catch(e) {}
+      if (!tok) try { tok = window.appCreator && window.appCreator.store && window.appCreator.store.getState().session.token; } catch(e) {}
+      if (tok) {
+        var ev = new CustomEvent('MyCustomEvent_nextstep_token', { detail: { passback: tok } });
+        window.dispatchEvent(ev);
+      }
+    })();
+  `, { thenRemove: true })
+}
 
 function init () {
   if (!window.chrome) {
@@ -620,8 +648,14 @@ function regularUpdate () {
     if (!initialized) {
       return init()
     }
+    // Try to get the token periodically (don't block toolbar installation if unavailable)
     if (!token) {
-      return getToken()
+      const now = Date.now()
+      if (now - tokenLastAttempt > 5000) { // retry every 5 seconds
+        tokenLastAttempt = now
+        tokenAttempts++
+        getToken()
+      }
     }
     if (!isToolbarInstalled()) {
       return installToolbar()
